@@ -554,6 +554,15 @@ void verify_gallery(GdkTexture *tex) {
           "numberOfLines 1 ellipsizes to one line");
   }
 
+  if (GtkWidget *v = by_id("letterSpaced")) {
+    // Pango breaks lines counting the letter spacing after the last
+    // letter, which the layout's extents leave out: the drawn layout must
+    // still fit the width Yoga measured on one line.
+    PangoLayout *layout = rn_text_get_layout(RN_TEXT(v));
+    check(pango_layout_get_line_count(layout) == 1,
+          "letterSpacing text fits on the line it was measured on");
+  }
+
   pixels.tex = nullptr;
   if (GtkWidget *v = by_id("pressable")) {
     GdkCursor *cursor = gtk_widget_get_cursor(v);

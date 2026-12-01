@@ -195,6 +195,9 @@ export default function Gallery() {
               italic
             </Text>
           </Text>
+          <Text nativeID="letterSpaced" style={styles.letterSpaced}>
+            SPACED OUT
+          </Text>
         </Tile>
         <Tile label="numberOfLines 1">
           <Text nativeID="ellipsis" numberOfLines={1} style={styles.ellipsis}>
@@ -289,6 +292,7 @@ const styles = StyleSheet.create({
   },
   nested: {fontSize: 16, color: '#000000', width: 165},
   decorated: {fontSize: 14, width: 165},
+  letterSpaced: {fontSize: 14, letterSpacing: 4, marginTop: 6},
   ellipsis: {fontSize: 14, width: 150},
   justify: {fontSize: 13, lineHeight: 22, width: 165, textAlign: 'justify'},
   fonts: {fontSize: 14, width: 165},
