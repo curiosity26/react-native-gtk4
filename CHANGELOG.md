@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.87.8 (2026-12-01)
+
+- Silence clang 20+ memcpy warnings in the Hermes build (#120)
+- deps(release/0.87): Bump the release-0-87-patches group across 2 directories with 73 updates (#146)
+
 ## 0.87.7 (2026-11-02)
 
 - Rulesets: release lines require the host self-tests; three self-test fixes (#103)
