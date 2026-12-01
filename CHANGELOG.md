@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.84.6 (2026-12-01)
+
+- [0.84] Merge release/0.83: Hermes memcpy warning flag (#123)
+- deps(release/0.84): Bump the release-0-84-patches group across 2 directories with 2 updates (#129)
+- deps(release/0.84): Bump the release-0-84-patches group across 2 directories with 23 updates (#132)
+- deps(release/0.84): Bump the release-0-84-patches group across 2 directories with 36 updates (#143)
+
 ## 0.84.5 (2026-11-03)
 
 - deps(release/0.84): Bump the release-0-84-patches group across 2 directories with 43 updates (#109)
