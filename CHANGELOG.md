@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.83.7 (2026-12-01)
+
+- [0.83] Silence clang 20+ memcpy warnings in the Hermes build (#122)
+- deps(release/0.83): Bump the release-0-83-patches group across 2 directories with 2 updates (#130)
+- deps(release/0.83): Bump the release-0-83-patches group across 2 directories with 22 updates (#134)
+- deps(release/0.83): Bump the release-0-83-patches group across 2 directories with 37 updates (#142)
+
 ## 0.83.6 (2026-11-02)
 
 - deps(release/0.83): Bump the release-0-83-patches group across 2 directories with 37 updates (#111)
