@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.88.1 (2026-12-02)
+
+- fix(text): measure room for Pango's trailing letter spacing (main) (#152)
+
 ## 0.88.0 (2026-11-12)
 
 The React Native 0.88 line: React Native 0.88.1, from 0.87.7. The 0.87
