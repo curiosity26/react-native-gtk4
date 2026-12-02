@@ -12,9 +12,11 @@
 #include "GtkMountingManager.h"
 #include "GtkPointerHandler.h"
 #include "JsMessageQueueThread.h"
+#include "LinuxNetworking.h"
 #include "PangoText.h"
 #include "PlatformConstantsModule.h"
 #include "PlatformModules.h"
+#include "SoupNetworking.h"
 #include "rn_text_input.h"
 #include "rn_view.h"
 
@@ -424,6 +426,13 @@ RNGtkHost::RNGtkHost(RNGtkHostOptions options, GtkOverlay *overlay)
     // A reload applies RTL settings I18nManager changed.
     on_main([this] { refreshLayout(); });
   });
+  // Cookies persist across runs, as with Android's and iOS's cookie stores.
+  {
+    gchar *path = g_build_filename(g_get_user_data_dir(), options_.appId.c_str(),
+                                   "cookies.sqlite", nullptr);
+    setCookieStore(path);
+    g_free(path);
+  }
   contextContainer->insert(HttpClientFactoryKey, getHttpClientFactory());
   contextContainer->insert(WebSocketClientFactoryKey,
                            getWebSocketClientFactory());
@@ -502,6 +511,8 @@ RNGtkHost::RNGtkHost(RNGtkHostOptions options, GtkOverlay *overlay)
           return std::make_shared<AppearanceModule>(
               jsInvoker, std::weak_ptr<Appearance>(appearance_));
         }
+        // XMLHttpRequest/fetch, Blob and FileReader (LinuxNetworking.h).
+        if (auto module = makeNetworkingModule(name, jsInvoker)) return module;
         if (name == ImageLoaderModule::kModuleName) {
           return std::make_shared<ImageLoaderModule>(
               jsInvoker, std::weak_ptr<IImageLoader>(imageLoader_));
