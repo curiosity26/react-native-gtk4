@@ -348,6 +348,8 @@ add_library(rngtk_host_objs OBJECT
   src/GtkViewProps.cc
   src/PlatformConstantsModule.cc
   src/PlatformModules.cc
+  src/BlobStore.cc
+  src/LinuxNetworking.cc
   src/RNGtkHost.cc
   src/SoupNetworking.cc)
 target_include_directories(rngtk_host_objs PUBLIC src components include)
@@ -684,9 +686,20 @@ endif()
 add_test(NAME gallery-images-self-test
          COMMAND rn-gtk-host --bundle ${RNGTK_HELLO_BUNDLE}
                  --module GalleryImages --width 940 --height 680 --self-test)
+add_test(NAME gallery-networking-self-test
+         COMMAND rn-gtk-host --bundle ${RNGTK_HELLO_BUNDLE}
+                 --module GalleryNetworking --width 940 --height 680 --self-test)
 
 # libsoup clients against a running Metro (scripts/test-dev-loop.sh).
-add_executable(rngtk-net-check tests/net_check.cc src/SoupNetworking.cc)
+add_executable(rngtk-net-check tests/net_check.cc src/SoupNetworking.cc src/BlobStore.cc)
 target_compile_options(rngtk-net-check PRIVATE -Wall -Werror -fexceptions -frtti)
 target_link_libraries(rngtk-net-check PRIVATE
   PkgConfig::SOUP folly_runtime glog react_cxx_platform_react_http)
+
+# SoupNetworking against a server of its own: cookies, redirects, bodies,
+# data:/blob:/file: URLs.
+add_executable(rngtk-net-test tests/net_test.cc src/SoupNetworking.cc src/BlobStore.cc)
+target_compile_options(rngtk-net-test PRIVATE -Wall -Werror -fexceptions -frtti)
+target_link_libraries(rngtk-net-test PRIVATE
+  PkgConfig::SOUP folly_runtime glog react_cxx_platform_react_http)
+add_test(NAME soup-networking-test COMMAND rngtk-net-test)
