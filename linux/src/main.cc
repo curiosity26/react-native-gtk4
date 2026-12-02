@@ -947,7 +947,8 @@ void add_lists_steps() {
   }
 }
 
-// The http images for GalleryImages: green.png and a 404.
+// The http images for GalleryImages: green.png and a 404, plus the bodies
+// its fetch checks read: data.json and hello.txt.
 std::string start_image_server() {
   static SoupServer *server = soup_server_new(nullptr, nullptr);
   static GBytes *png = [] {
@@ -969,6 +970,18 @@ std::string start_image_server() {
               msg, "image/png", SOUP_MEMORY_COPY,
               static_cast<const char *>(g_bytes_get_data(png, nullptr)),
               g_bytes_get_size(png));
+        } else if (g_strcmp0(path, "/data.json") == 0) {
+          static const char json[] = R"({"greeting":"hello","n":42})";
+          soup_server_message_set_status(msg, 200, nullptr);
+          soup_server_message_set_response(msg, "application/json",
+                                           SOUP_MEMORY_STATIC, json,
+                                           sizeof json - 1);
+        } else if (g_strcmp0(path, "/hello.txt") == 0) {
+          // 11 bytes: not a multiple of 4, so it is never valid base64.
+          static const char text[] = "plain hello";
+          soup_server_message_set_status(msg, 200, nullptr);
+          soup_server_message_set_response(msg, "text/plain", SOUP_MEMORY_STATIC,
+                                           text, sizeof text - 1);
         } else {
           soup_server_message_set_status(msg, 404, nullptr);
         }
@@ -1042,6 +1055,15 @@ void add_images_steps() {
   app.steps.push_back(Step{
       "404 image fires onError", [] {},
       [] { return has_text(app.root, "error HTTP 404"); }});
+  // fetch asks for responseType 'base64' (no Blob module): the body must
+  // arrive base64-encoded, binary bytes intact.
+  app.steps.push_back(Step{
+      "fetch: json(), text() and arrayBuffer() read the body", [] {},
+      [] {
+        return has_text(app.root, "fetch json hello/42") &&
+               has_text(app.root, "fetch text plain hello") &&
+               has_text(app.root, "fetch bytes 89504e470d0a1a0a");
+      }});
   app.steps.push_back(Step{
       "defaultSource shows while (and since) the image failed", [] {},
       [] {

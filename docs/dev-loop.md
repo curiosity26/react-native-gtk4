@@ -92,6 +92,13 @@ is in [architecture.md](architecture.md).
   (upstream T159303412). `linux/CMakeLists.txt` compiles a copy that asks for
   `platform=linux`, for both the bundle URL and HMR setup. The configure step
   fails loudly if upstream changes that line.
+- ReactCxxPlatform's `NetworkingModule` (React Native 0.83 to 0.86) hands JS
+  the response body as-is, but `XMLHttpRequest` base64-decodes it for
+  responseType `base64`, which is how `fetch` reads every body when there's
+  no Blob module. `linux/CMakeLists.txt` compiles a copy that base64-encodes
+  those bodies, as Android and iOS do (React Native 0.87's fix, #57214). The
+  configure step fails loudly if the patch stops applying, and skips it
+  when upstream already has the fix.
 - JS runs on its own thread (`JsMessageQueueThread`). ReactHost reloads on
   a thread of its own, which joins the old JS thread and starts a new one.
   `GtkMountingManager` queues every transaction (they arrive on the JS or
@@ -139,7 +146,10 @@ App.js is restored when the script exits.
 - **LogBox shares the main window.** It doesn't open a separate window, and
   it's sized to the surface.
 - **Networking.** `fetch` with a `Blob` body isn't supported (there is no
-  Blob module yet). WebSocket `ping()` turns on libsoup keepalive pings,
+  Blob module yet). Without one, `fetch` reads bodies as bytes and
+  whatwg-fetch's `text()` and `json()` turn each byte into one character,
+  so non-ASCII UTF-8 text comes out garbled (`é` as `Ã©`);
+  `XMLHttpRequest` with the default responseType is unaffected. WebSocket `ping()` turns on libsoup keepalive pings,
   since libsoup can't send a single ping. Binary WebSocket messages arrive
   as strings.
 - **Keyboard shortcuts aren't tested automatically.** AT-SPI couldn't
