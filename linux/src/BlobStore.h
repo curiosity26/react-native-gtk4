@@ -19,7 +19,7 @@ class BlobStore {
 
   void store(const std::string &blobId, std::string data, std::string type = "");
   // A new id for `data`.
-  std::string store(std::string data, std::string type = "");
+  std::string add(std::string data, std::string type = "");
   void remove(const std::string &blobId);
 
   // Bytes [offset, offset + size) of the entry; size < 0 means to the end.

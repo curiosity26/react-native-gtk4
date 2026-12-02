@@ -230,7 +230,7 @@ int main() {
   r = fetch("data:text/plain;charset=utf-8,h%C3%A9llo");
   check(r.status == 200 && r.body == "h\xC3\xA9llo" && contains(r.contentType, "text/plain"),
         "data: URL (" + r.body + ", " + r.contentType + ")");
-  std::string blobId = rngtk::BlobStore::get().store("abcdef", "text/x-blob");
+  std::string blobId = rngtk::BlobStore::get().add("abcdef", "text/x-blob");
   r = fetch("blob:" + blobId + "?offset=1&size=3");
   check(r.status == 200 && r.body == "bcd" && r.contentType == "text/x-blob",
         "blob: URL with offset and size (" + r.body + ")");

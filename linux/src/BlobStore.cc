@@ -17,7 +17,7 @@ void BlobStore::store(const std::string &blobId, std::string data, std::string t
   blobs_[blobId] = Entry{std::move(data), std::move(type)};
 }
 
-std::string BlobStore::store(std::string data, std::string type) {
+std::string BlobStore::add(std::string data, std::string type) {
   gchar *uuid = g_uuid_string_random();
   std::string blobId = uuid;
   g_free(uuid);

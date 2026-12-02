@@ -491,7 +491,7 @@ class NetworkingModule : public NativeNetworkingAndroidCxxSpec<NetworkingModule>
       // Mime type essence, as XMLHttpRequest's Blob type.
       std::string type = lower(trim(response.contentType));
       auto size = static_cast<double>(body.size());
-      std::string blobId = BlobStore::get().store(std::move(body), type);
+      std::string blobId = BlobStore::get().add(std::move(body), type);
       emit("didReceiveNetworkData", [=](Runtime &rt, auto &args) {
         jsi::Object blob(rt);
         blob.setProperty(rt, "blobId", jsi::String::createFromUtf8(rt, blobId));
