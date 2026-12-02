@@ -224,6 +224,12 @@ PangoEllipsizeMode to_pango(EllipsizeMode mode) {
 // after the last allowed one; RNText clips the rest.
 const char *kClipLinesKey = "rngtk-clip-lines";
 
+// The largest positive letterSpacing in the layout, in Pango units. Pango
+// breaks lines counting the letter spacing after each line's last letter,
+// but its extents leave that spacing out: a layout as wide as its own
+// extents wraps again (the last word moves to a line RNText clips).
+const char *kLetterSpacingKey = "rngtk-letter-spacing";
+
 }  // namespace
 
 void set_main_thread_pango_context(PangoContext *context) {
@@ -254,6 +260,7 @@ PangoLayout *create_pango_layout(PangoContext *context,
   PangoAttrList *attrs = pango_attr_list_new();
   std::string text;
   std::optional<TextAlignment> alignment;
+  int letter_spacing = 0;
 
   for (const auto &fragment : string.getFragments()) {
     auto start = static_cast<guint>(text.size());
@@ -266,12 +273,20 @@ PangoLayout *create_pango_layout(PangoContext *context,
       continue;
     }
     apply_fragment(attrs, fragment.textAttributes, start, end);
+    if (float spacing = fragment.textAttributes.letterSpacing; spacing > 0) {
+      letter_spacing =
+          std::max(letter_spacing, static_cast<int>(spacing * PANGO_SCALE));
+    }
     if (!alignment) alignment = fragment.textAttributes.alignment;
   }
 
   pango_layout_set_text(layout, text.c_str(), static_cast<int>(text.size()));
   pango_layout_set_attributes(layout, attrs);
   pango_attr_list_unref(attrs);
+  if (letter_spacing > 0) {
+    g_object_set_data(G_OBJECT(layout), kLetterSpacingKey,
+                      GINT_TO_POINTER(letter_spacing));
+  }
 
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
   apply_alignment(layout, alignment);
@@ -294,7 +309,14 @@ PangoLayout *create_pango_layout(PangoContext *context,
 void pango_layout_size_px(PangoLayout *layout, float *width, float *height) {
   PangoRectangle logical;
   pango_layout_get_extents(layout, nullptr, &logical);
-  *width = std::ceil(static_cast<float>(logical.width) / PANGO_SCALE);
+  // Room for the letter spacing Pango's line breaking counts (see
+  // kLetterSpacingKey), so the layout fits its measured width.
+  int letter_spacing =
+      logical.width > 0 ? GPOINTER_TO_INT(g_object_get_data(
+                              G_OBJECT(layout), kLetterSpacingKey))
+                        : 0;
+  *width = std::ceil(static_cast<float>(logical.width + letter_spacing) /
+                     PANGO_SCALE);
   *height = std::ceil(static_cast<float>(logical.height) / PANGO_SCALE);
   int clip_lines =
       GPOINTER_TO_INT(g_object_get_data(G_OBJECT(layout), kClipLinesKey));
