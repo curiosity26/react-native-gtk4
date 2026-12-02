@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.86.6 (2026-12-02)
+
+- fix(text): measure room for Pango's trailing letter spacing (release/0.86) (#150)
+
 ## 0.86.5 (2026-12-01)
 
 - [0.86] Merge release/0.85: Hermes memcpy warning flag (#126)
