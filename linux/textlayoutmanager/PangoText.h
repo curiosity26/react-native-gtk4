@@ -58,7 +58,9 @@ PangoLayout *create_pango_layout(
     const facebook::react::ParagraphAttributes &paragraph,
     float max_width);
 
-// Logical size of the layout in px, rounded up.
+// Logical size of the layout in px, rounded up. The width includes the
+// letter spacing Pango counts after a line's last letter when it breaks
+// lines, so a layout set to that width keeps its lines.
 void pango_layout_size_px(PangoLayout *layout, float *width, float *height);
 
 }  // namespace rngtk
