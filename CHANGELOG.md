@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.87.10 (2026-12-02)
+
+- [0.87] fix(network): complete fetch/XHR on Linux (from #160) (#165)
+
 ## 0.87.9 (2026-12-02)
 
 - fix(text): measure room for Pango's trailing letter spacing (release/0.87) (#151)
