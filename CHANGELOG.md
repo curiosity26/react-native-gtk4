@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.83.9 (2026-12-02)
+
+- fix(network): complete fetch/XHR on Linux: cookies, Blob, response URL, headers, text decoding (#160)
+
 ## 0.83.8 (2026-12-01)
 
 - fix(text): measure room for Pango's trailing letter spacing (#147)
