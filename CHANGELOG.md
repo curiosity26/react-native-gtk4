@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.86.7 (2026-12-02)
+
+- [0.86] Merge release/0.83: complete fetch/XHR (#160) (#163)
+
 ## 0.86.6 (2026-12-02)
 
 - fix(text): measure room for Pango's trailing letter spacing (release/0.86) (#150)
