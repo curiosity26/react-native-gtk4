@@ -9,6 +9,10 @@
 // callbacks arrive on the network thread; React Native's consumers
 // (NetworkingModule, WebSocketModule, PackagerConnection, DevServerHelper)
 // hop to the JS thread themselves.
+#include "SoupNetworking.h"
+
+#include "BlobStore.h"
+
 #include <glog/logging.h>
 #include <libsoup/soup.h>
 #include <react/http/IHttpClient.h>
@@ -17,14 +21,16 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
-#include <fstream>
 #include <mutex>
-#include <sstream>
 #include <thread>
 
 namespace facebook::react {
 
 namespace {
+
+using rngtk::BlobStore;
+using rngtk::HttpRequest;
+using rngtk::readLocalUri;
 
 // ---------------------------------------------------------------------------
 // The network thread
@@ -56,6 +62,17 @@ class NetworkThread {
   GMainContext *context() const { return context_; }
   SoupSession *session() const { return session_; }
 
+  // Network thread only.
+  SoupCookieJar *jar() const { return jar_; }
+  void setJar(SoupCookieJar *jar, const std::string &path) {
+    soup_session_remove_feature(session_, SOUP_SESSION_FEATURE(jar_));
+    g_object_unref(jar_);
+    jar_ = jar;
+    jarPath_ = path;
+    soup_session_add_feature(session_, SOUP_SESSION_FEATURE(jar_));
+  }
+  const std::string &jarPath() const { return jarPath_; }
+
  private:
   NetworkThread() : context_(g_main_context_new()) {
     std::mutex mutex;
@@ -68,6 +85,9 @@ class NetworkThread {
                                                "react-native-gtk4", nullptr);
       // React Native applies its own per-request timeouts.
       soup_session_set_timeout(session_, 0);
+      // Cookies persist between requests (in memory until setCookieStore).
+      jar_ = soup_cookie_jar_new();
+      soup_session_add_feature(session_, SOUP_SESSION_FEATURE(jar_));
       GMainLoop *loop = g_main_loop_new(context_, FALSE);
       {
         // Notify under the lock: the constructor's `ready` lives on its
@@ -85,6 +105,8 @@ class NetworkThread {
 
   GMainContext *context_;
   SoupSession *session_{nullptr};
+  SoupCookieJar *jar_{nullptr};
+  std::string jarPath_;
   std::thread thread_;
 };
 
@@ -101,6 +123,7 @@ constexpr gsize kReadChunk = 64 * 1024;
 // thread (cancel() posts there).
 struct Request : std::enable_shared_from_this<Request> {
   http::NetworkCallbacks callbacks;
+  std::function<void(const std::string &)> onResponseURL;
   SoupMessage *message{nullptr};
   GCancellable *cancellable{g_cancellable_new()};
   GSource *timeoutSource{nullptr};
@@ -135,6 +158,12 @@ struct Request : std::enable_shared_from_this<Request> {
       callbacks.onResponseComplete(timedOut ? "" : error, timedOut);
     }
   }
+
+  void respond(uint16_t status, http::Headers headers, const std::string &url) {
+    if (cancelled) return;
+    if (onResponseURL) onResponseURL(url);
+    if (callbacks.onResponse) callbacks.onResponse(status, std::move(headers));
+  }
 };
 
 // The request travels through GIO callbacks as a heap shared_ptr.
@@ -156,11 +185,14 @@ void onRead(GObject *source, GAsyncResult *result, gpointer data) {
   gsize size = 0;
   auto *chunk = static_cast<const char *>(g_bytes_get_data(bytes, &size));
   auto &cb = request->callbacks;
+  bool incremental = cb.sendIncrementalUpdates && cb.onBodyIncremental;
   if (size > 0 && !request->cancelled) {
     request->loaded += size;
-    if (cb.sendIncrementalUpdates && cb.onBodyIncremental) {
+    if (incremental) {
       request->pending.append(chunk, size);
-      // The callback returns how much it took (whole UTF-8 sequences).
+      // The callback returns how many bytes it took; the rest is offered
+      // again with the next chunk. (The Linux Networking module takes
+      // everything and keeps a split UTF-8 sequence itself.)
       int64_t taken = cb.onBodyIncremental(
           request->loaded, request->total,
           folly::IOBuf::copyBuffer(request->pending));
@@ -179,9 +211,14 @@ void onRead(GObject *source, GAsyncResult *result, gpointer data) {
     readNext(std::move(request));
     return;
   }
-  // End of body.
-  if (!request->cancelled && cb.onBody &&
-      !(cb.sendIncrementalUpdates && cb.onBodyIncremental)) {
+  // End of body. Incremental bytes the callback never took go out once
+  // more, so none are lost.
+  if (!request->cancelled && incremental && !request->pending.empty()) {
+    cb.onBodyIncremental(request->loaded, request->total,
+                         folly::IOBuf::copyBuffer(request->pending));
+    request->pending.clear();
+  }
+  if (!request->cancelled && cb.onBody && !incremental) {
     cb.onBody(folly::IOBuf::copyBuffer(request->body));
   }
   request->complete("");
@@ -214,31 +251,29 @@ void onSent(GObject *source, GAsyncResult *result, gpointer data) {
           SOUP_ENCODING_CONTENT_LENGTH) {
     request->total = -1;
   }
-  if (!request->cancelled && request->callbacks.onResponse) {
-    http::Headers headers;
-    SoupMessageHeadersIter iter;
-    soup_message_headers_iter_init(&iter, responseHeaders);
-    const char *name;
-    const char *value;
-    while (soup_message_headers_iter_next(&iter, &name, &value)) {
-      headers.emplace_back(name, value);
-    }
-    request->callbacks.onResponse(
-        static_cast<uint16_t>(soup_message_get_status(request->message)),
-        std::move(headers));
+  // libsoup decodes gzip/deflate/br bodies, so Content-Length (the encoded
+  // size) isn't the number of bytes we read: report the total as unknown,
+  // as OkHttp does on Android.
+  const char *encoding =
+      soup_message_headers_get_one(responseHeaders, "Content-Encoding");
+  if (encoding && g_ascii_strcasecmp(encoding, "identity") != 0) {
+    request->total = -1;
   }
+  http::Headers headers;
+  SoupMessageHeadersIter iter;
+  soup_message_headers_iter_init(&iter, responseHeaders);
+  const char *name;
+  const char *value;
+  while (soup_message_headers_iter_next(&iter, &name, &value)) {
+    headers.emplace_back(name, value);
+  }
+  // The URL after redirects (fetch's Response.url, XHR's responseURL).
+  gchar *url = g_uri_to_string(soup_message_get_uri(request->message));
+  request->respond(
+      static_cast<uint16_t>(soup_message_get_status(request->message)),
+      std::move(headers), url ? url : "");
+  g_free(url);
   readNext(std::move(request));
-}
-
-std::optional<std::string> readFileUri(const std::string &uri) {
-  gchar *path = g_filename_from_uri(uri.c_str(), nullptr, nullptr);
-  std::string file = path ? path : uri;
-  g_free(path);
-  std::ifstream in(file, std::ios::binary);
-  if (!in) return std::nullopt;
-  std::ostringstream out;
-  out << in.rdbuf();
-  return out.str();
 }
 
 std::string headerValue(const http::Headers &headers, const char *name) {
@@ -253,17 +288,20 @@ std::string setBody(SoupMessage *message, const http::Headers &headers,
                     const http::Body &body, int64_t *size) {
   std::string contentType = headerValue(headers, "Content-Type");
   const char *type = contentType.empty() ? nullptr : contentType.c_str();
-  auto setBytes = [&](GBytes *bytes) {
+  auto setBytes = [&](GBytes *bytes, const char *defaultType) {
     *size = g_bytes_get_size(bytes);
-    soup_message_set_request_body_from_bytes(message, type, bytes);
+    soup_message_set_request_body_from_bytes(message, type ? type : defaultType,
+                                             bytes);
     g_bytes_unref(bytes);
   };
   if (body.string) {
-    setBytes(g_bytes_new(body.string->data(), body.string->size()));
+    // XMLHttpRequest's send(string) default.
+    setBytes(g_bytes_new(body.string->data(), body.string->size()),
+             "text/plain;charset=UTF-8");
   } else if (body.base64) {
     gsize len = 0;
     guchar *data = g_base64_decode(body.base64->c_str(), &len);
-    setBytes(g_bytes_new_take(data, len));
+    setBytes(g_bytes_new_take(data, len), nullptr);
   } else if (body.formData) {
     SoupMultipart *multipart = soup_multipart_new(SOUP_FORM_MIME_TYPE_MULTIPART);
     for (const auto &field : *body.formData) {
@@ -271,7 +309,7 @@ std::string setBody(SoupMessage *message, const http::Headers &headers,
       if (field.string) {
         data = *field.string;
       } else if (field.uri) {
-        auto contents = readFileUri(*field.uri);
+        auto contents = readLocalUri(*field.uri);
         if (!contents) {
           soup_multipart_free(multipart);
           return "Could not read form data file " + *field.uri;
@@ -305,9 +343,33 @@ std::string setBody(SoupMessage *message, const http::Headers &headers,
     soup_message_set_request_body_from_bytes(message, nullptr, bytes);
     g_bytes_unref(bytes);
   } else if (body.blob) {
-    return "Blob request bodies are not supported yet";
+    // The Networking module resolves Blob bodies to `string`; a blob id
+    // alone (another IHttpClient caller) is sent whole.
+    auto data = BlobStore::get().resolve(*body.blob);
+    if (!data) return "Blob " + *body.blob + " is not available";
+    std::string blobType = BlobStore::get().type(*body.blob);
+    setBytes(g_bytes_new(data->data(), data->size()),
+             blobType.empty() ? nullptr : blobType.c_str());
   }
   return "";
+}
+
+// "starting" runs before each send (and resend after a redirect), after
+// the cookie jar's handler, which replaces a Cookie header the app set
+// (or removes it when the jar has none): put the app's back in front.
+void mergeAppCookies(SoupMessage *message, gpointer data) {
+  auto *appCookies = static_cast<std::string *>(data);
+  SoupMessageHeaders *headers = soup_message_get_request_headers(message);
+  const char *jar = soup_message_headers_get_one(headers, "Cookie");
+  std::string value = *appCookies;
+  if (jar && *jar && value != jar) value += std::string("; ") + jar;
+  soup_message_headers_replace(headers, "Cookie", value.c_str());
+}
+
+bool isLocalScheme(const char *scheme) {
+  return scheme && (g_ascii_strcasecmp(scheme, "data") == 0 ||
+                    g_ascii_strcasecmp(scheme, "blob") == 0 ||
+                    g_ascii_strcasecmp(scheme, "file") == 0);
 }
 
 class SoupRequestToken : public http::IRequestToken {
@@ -329,6 +391,157 @@ class SoupRequestToken : public http::IRequestToken {
   std::weak_ptr<Request> request_;
 };
 
+// data:, blob: and file: URLs: read here, then delivered through the same
+// stream reads as an http body.
+void startLocal(const RequestRef &request, const HttpRequest &options,
+                const char *scheme) {
+  if (g_ascii_strcasecmp(options.method.c_str(), "GET") != 0) {
+    request->complete("Method " + options.method + " is not supported for " +
+                      scheme + ": URLs");
+    return;
+  }
+  std::string type;
+  std::optional<std::string> data;
+  if (g_ascii_strcasecmp(scheme, "data") == 0) {
+    char *contentType = nullptr;
+    if (GBytes *bytes = soup_uri_decode_data_uri(options.url.c_str(), &contentType)) {
+      gsize len = 0;
+      auto *p = static_cast<const char *>(g_bytes_get_data(bytes, &len));
+      data = std::string(p ? p : "", len);
+      g_bytes_unref(bytes);
+    }
+    type = contentType ? contentType : "text/plain;charset=US-ASCII";
+    g_free(contentType);
+  } else if (g_ascii_strcasecmp(scheme, "blob") == 0) {
+    data = BlobStore::get().resolveURL(options.url, &type);
+  } else {
+    data = readLocalUri(options.url);
+    if (data) {
+      gchar *path = g_filename_from_uri(options.url.c_str(), nullptr, nullptr);
+      gboolean uncertain = FALSE;
+      gchar *guess = g_content_type_guess(
+          path, reinterpret_cast<const guchar *>(data->data()),
+          std::min<size_t>(data->size(), 4096), &uncertain);
+      gchar *mime = guess ? g_content_type_get_mime_type(guess) : nullptr;
+      if (mime) type = mime;
+      g_free(mime);
+      g_free(guess);
+      g_free(path);
+    }
+  }
+  if (!data) {
+    request->complete("Could not load " + options.url);
+    return;
+  }
+  request->total = static_cast<int64_t>(data->size());
+  http::Headers headers;
+  if (!type.empty()) headers.emplace_back("Content-Type", type);
+  headers.emplace_back("Content-Length", std::to_string(data->size()));
+  request->respond(200, std::move(headers), options.url);
+  auto *holder = new std::string(std::move(*data));
+  GBytes *bytes = g_bytes_new_with_free_func(
+      holder->data(), holder->size(),
+      [](gpointer p) { delete static_cast<std::string *>(p); }, holder);
+  request->stream = g_memory_input_stream_new_from_bytes(bytes);
+  g_bytes_unref(bytes);
+  readNext(request);
+}
+
+void startRequest(const RequestRef &request, const HttpRequest &options) {
+  if (request->cancelled) return;
+  char *scheme = g_uri_parse_scheme(options.url.c_str());
+  if (isLocalScheme(scheme)) {
+    startLocal(request, options, scheme);
+    g_free(scheme);
+    return;
+  }
+  g_free(scheme);
+  request->message = soup_message_new(options.method.c_str(), options.url.c_str());
+  if (!request->message) {
+    request->complete("Invalid URL: " + options.url);
+    return;
+  }
+  SoupMessageHeaders *requestHeaders =
+      soup_message_get_request_headers(request->message);
+  std::string appCookies;
+  for (const auto &[name, value] : options.headers) {
+    if (options.withCredentials && g_ascii_strcasecmp(name.c_str(), "Cookie") == 0) {
+      appCookies += (appCookies.empty() ? "" : "; ") + value;
+      continue;
+    }
+    soup_message_headers_append(requestHeaders, name.c_str(), value.c_str());
+  }
+  if (!options.withCredentials) {
+    // No cookies sent or stored (XMLHttpRequest withCredentials = false,
+    // fetch credentials: 'omit').
+    soup_message_disable_feature(request->message, SOUP_TYPE_COOKIE_JAR);
+  }
+  // GET and HEAD requests have no body (XMLHttpRequest send()).
+  bool bodyless = g_ascii_strcasecmp(options.method.c_str(), "GET") == 0 ||
+                  g_ascii_strcasecmp(options.method.c_str(), "HEAD") == 0;
+  if (!bodyless && options.rawBody) {
+    std::string type = headerValue(options.headers, "Content-Type");
+    request->uploadTotal = static_cast<int64_t>(options.rawBody->size());
+    GBytes *bytes = g_bytes_new(options.rawBody->data(), options.rawBody->size());
+    soup_message_set_request_body_from_bytes(
+        request->message, type.empty() ? nullptr : type.c_str(), bytes);
+    g_bytes_unref(bytes);
+  } else if (!bodyless) {
+    std::string error = setBody(request->message, options.headers, options.body,
+                                &request->uploadTotal);
+    if (!error.empty()) {
+      request->complete(error);
+      return;
+    }
+  }
+  if (request->callbacks.onUploadProgress && request->uploadTotal > 0) {
+    g_signal_connect_data(
+        request->message, "wrote-body-data",
+        G_CALLBACK(+[](SoupMessage *, guint chunk, gpointer data) {
+          auto *weak = static_cast<std::weak_ptr<Request> *>(data);
+          if (auto r = weak->lock(); r && !r->cancelled) {
+            r->uploaded += chunk;
+            r->callbacks.onUploadProgress(r->uploaded, r->uploadTotal);
+          }
+        }),
+        new std::weak_ptr<Request>(request),
+        +[](gpointer data, GClosure *) {
+          delete static_cast<std::weak_ptr<Request> *>(data);
+        },
+        GConnectFlags(0));
+  }
+  if (options.timeout > 0) {
+    request->timeoutSource = g_timeout_source_new(options.timeout);
+    g_source_set_callback(
+        request->timeoutSource,
+        [](gpointer data) -> gboolean {
+          auto *weak = static_cast<std::weak_ptr<Request> *>(data);
+          if (auto r = weak->lock(); r && !r->done) {
+            r->timedOut = true;
+            g_cancellable_cancel(r->cancellable);
+          }
+          return G_SOURCE_REMOVE;
+        },
+        new std::weak_ptr<Request>(request),
+        [](gpointer data) {
+          delete static_cast<std::weak_ptr<Request> *>(data);
+        });
+    g_source_attach(request->timeoutSource, NetworkThread::get().context());
+  }
+  soup_session_send_async(NetworkThread::get().session(), request->message,
+                          G_PRIORITY_DEFAULT, request->cancellable, onSent,
+                          new RequestRef(request));
+  // Connected after send_async queued the message, so it runs after the
+  // cookie jar's "starting" handler.
+  if (!appCookies.empty()) {
+    g_signal_connect_data(
+        request->message, "starting", G_CALLBACK(mergeAppCookies),
+        new std::string(std::move(appCookies)),
+        +[](gpointer data, GClosure *) { delete static_cast<std::string *>(data); },
+        GConnectFlags(0));
+  }
+}
+
 class SoupHttpClient : public IHttpClient {
  public:
   std::unique_ptr<http::IRequestToken> sendRequest(
@@ -336,73 +549,13 @@ class SoupHttpClient : public IHttpClient {
       const std::string &url, const http::Headers &headers,
       const http::Body &body, uint32_t timeout,
       std::optional<std::string> /*loggingId*/) override {
-    auto request = std::make_shared<Request>();
-    request->callbacks = std::move(callbacks);
-    std::weak_ptr<Request> weak = request;
-    NetworkThread::get().post([request, method, url, headers, body, timeout] {
-      start(request, method, url, headers, body, timeout);
-    });
-    return std::make_unique<SoupRequestToken>(weak);
-  }
-
- private:
-  static void start(const RequestRef &request, const std::string &method,
-                    const std::string &url, const http::Headers &headers,
-                    const http::Body &body, uint32_t timeout) {
-    if (request->cancelled) return;
-    request->message = soup_message_new(method.c_str(), url.c_str());
-    if (!request->message) {
-      request->complete("Invalid URL: " + url);
-      return;
-    }
-    SoupMessageHeaders *requestHeaders =
-        soup_message_get_request_headers(request->message);
-    for (const auto &[name, value] : headers) {
-      soup_message_headers_append(requestHeaders, name.c_str(), value.c_str());
-    }
-    std::string error =
-        setBody(request->message, headers, body, &request->uploadTotal);
-    if (!error.empty()) {
-      request->complete(error);
-      return;
-    }
-    if (request->callbacks.onUploadProgress && request->uploadTotal > 0) {
-      g_signal_connect_data(
-          request->message, "wrote-body-data",
-          G_CALLBACK(+[](SoupMessage *, guint chunk, gpointer data) {
-            auto *weak = static_cast<std::weak_ptr<Request> *>(data);
-            if (auto r = weak->lock(); r && !r->cancelled) {
-              r->uploaded += chunk;
-              r->callbacks.onUploadProgress(r->uploaded, r->uploadTotal);
-            }
-          }),
-          new std::weak_ptr<Request>(request),
-          +[](gpointer data, GClosure *) {
-            delete static_cast<std::weak_ptr<Request> *>(data);
-          },
-          GConnectFlags(0));
-    }
-    if (timeout > 0) {
-      request->timeoutSource = g_timeout_source_new(timeout);
-      g_source_set_callback(
-          request->timeoutSource,
-          [](gpointer data) -> gboolean {
-            auto *weak = static_cast<std::weak_ptr<Request> *>(data);
-            if (auto r = weak->lock(); r && !r->done) {
-              r->timedOut = true;
-              g_cancellable_cancel(r->cancellable);
-            }
-            return G_SOURCE_REMOVE;
-          },
-          new std::weak_ptr<Request>(request),
-          [](gpointer data) {
-            delete static_cast<std::weak_ptr<Request> *>(data);
-          });
-      g_source_attach(request->timeoutSource, NetworkThread::get().context());
-    }
-    soup_session_send_async(NetworkThread::get().session(), request->message,
-                            G_PRIORITY_DEFAULT, request->cancellable, onSent,
-                            new RequestRef(request));
+    return rngtk::sendHttpRequest(
+        std::move(callbacks),
+        rngtk::HttpRequest{.method = method,
+                           .url = url,
+                           .headers = headers,
+                           .body = body,
+                           .timeout = timeout});
   }
 };
 
@@ -604,3 +757,104 @@ WebSocketClientFactory getWebSocketClientFactory() {
 }
 
 }  // namespace facebook::react
+
+namespace rngtk {
+
+using namespace facebook::react;
+
+std::unique_ptr<http::IRequestToken> sendHttpRequest(
+    http::NetworkCallbacks &&callbacks, HttpRequest options,
+    std::function<void(const std::string &url)> onResponseURL) {
+  auto request = std::make_shared<Request>();
+  request->callbacks = std::move(callbacks);
+  request->onResponseURL = std::move(onResponseURL);
+  std::weak_ptr<Request> weak = request;
+  NetworkThread::get().post([request, options = std::move(options)] {
+    startRequest(request, options);
+  });
+  return std::make_unique<SoupRequestToken>(weak);
+}
+
+void setCookieStore(const std::string &path) {
+  NetworkThread::get().post([path] {
+    auto &thread = NetworkThread::get();
+    if (path == thread.jarPath()) return;
+    SoupCookieJar *jar = nullptr;
+    if (!path.empty()) {
+      gchar *dir = g_path_get_dirname(path.c_str());
+      if (g_mkdir_with_parents(dir, 0700) != 0) {
+        LOG(WARNING) << "Cookies: can't create " << dir << ", keeping them in memory";
+      } else {
+        jar = soup_cookie_jar_db_new(path.c_str(), FALSE);
+      }
+      g_free(dir);
+    }
+    if (!jar) jar = soup_cookie_jar_new();
+    // Session cookies set before now carry over (a DB jar only loads the
+    // ones with an expiry date from disk).
+    GSList *cookies = soup_cookie_jar_all_cookies(thread.jar());
+    for (GSList *l = cookies; l; l = l->next) {
+      auto *cookie = static_cast<SoupCookie *>(l->data);
+      if (!soup_cookie_get_expires(cookie)) {
+        soup_cookie_jar_add_cookie(jar, cookie);  // takes it
+        l->data = nullptr;
+      }
+    }
+    g_slist_free_full(cookies, [](gpointer c) {
+      if (c) soup_cookie_free(static_cast<SoupCookie *>(c));
+    });
+    thread.setJar(jar, path);
+  });
+}
+
+void clearCookies(std::function<void(bool hadCookies)> done) {
+  NetworkThread::get().post([done = std::move(done)] {
+    SoupCookieJar *jar = NetworkThread::get().jar();
+    GSList *cookies = soup_cookie_jar_all_cookies(jar);
+    bool had = cookies != nullptr;
+    for (GSList *l = cookies; l; l = l->next) {
+      soup_cookie_jar_delete_cookie(jar, static_cast<SoupCookie *>(l->data));
+    }
+    g_slist_free_full(cookies, reinterpret_cast<GDestroyNotify>(soup_cookie_free));
+    if (done) done(had);
+  });
+}
+
+std::optional<std::string> readLocalUri(const std::string &uri) {
+  char *scheme = g_uri_parse_scheme(uri.c_str());
+  std::string kind = scheme ? scheme : "";
+  g_free(scheme);
+  if (g_ascii_strcasecmp(kind.c_str(), "blob") == 0) {
+    return BlobStore::get().resolveURL(uri);
+  }
+  if (g_ascii_strcasecmp(kind.c_str(), "data") == 0) {
+    GBytes *bytes = soup_uri_decode_data_uri(uri.c_str(), nullptr);
+    if (!bytes) return std::nullopt;
+    gsize len = 0;
+    auto *p = static_cast<const char *>(g_bytes_get_data(bytes, &len));
+    std::string data(p ? p : "", len);
+    g_bytes_unref(bytes);
+    return data;
+  }
+  std::string file;
+  if (g_ascii_strcasecmp(kind.c_str(), "file") == 0) {
+    gchar *path = g_filename_from_uri(uri.c_str(), nullptr, nullptr);
+    if (!path) return std::nullopt;
+    file = path;
+    g_free(path);
+  } else if (kind.empty()) {
+    file = uri;  // a plain path
+  } else {
+    return std::nullopt;
+  }
+  gchar *contents = nullptr;
+  gsize length = 0;
+  if (!g_file_get_contents(file.c_str(), &contents, &length, nullptr)) {
+    return std::nullopt;
+  }
+  std::string data(contents, length);
+  g_free(contents);
+  return data;
+}
+
+}  // namespace rngtk

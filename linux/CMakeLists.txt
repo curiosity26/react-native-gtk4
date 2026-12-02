@@ -284,43 +284,6 @@ list(REMOVE_ITEM rngtk_devsupport_src ${RNGTK_DEV_SERVER_HELPER_SRC})
 list(APPEND rngtk_devsupport_src ${CMAKE_CURRENT_BINARY_DIR}/rngtk/DevServerHelper.cpp)
 set_property(TARGET react_cxx_platform_react_devsupport PROPERTY SOURCES ${rngtk_devsupport_src})
 
-# NetworkingModule hands JS the response body as-is whatever the
-# responseType, but XMLHttpRequest base64-decodes it for 'base64' (fetch's
-# arraybuffer reads, as there is no Blob module), which fails ("Invalid
-# string. Length must be a multiple of 4"). Build a copy that base64-encodes
-# those bodies, as Android and iOS do: a backport of React Native 0.87's fix
-# (facebook/react-native#57214).
-set(RNGTK_NETWORKING_MODULE_SRC
-    ${REACT_CXX_PLATFORM_DIR}/react/io/NetworkingModule.cpp)
-file(READ ${RNGTK_NETWORKING_MODULE_SRC} rngtk_nm)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${RNGTK_NETWORKING_MODULE_SRC})
-if(rngtk_nm MATCHES "encodeResponseBody")
-  # React Native 0.87+: upstream's own fix; the copy isn't needed.
-  message(STATUS "NetworkingModule.cpp base64-encodes responses: not patching it")
-else()
-  string(REPLACE "auto responseData = buf->toString();"
-         "auto responseData = buf->toString();\n  if (responseType == \"base64\") {\n    responseData = base64Encode(responseData);\n  }"
-         rngtk_nm_linux "${rngtk_nm}")
-  string(REPLACE "const std::string& /*responseType*/," "const std::string& responseType,"
-         rngtk_nm_linux "${rngtk_nm_linux}")
-  string(REPLACE "#include \"NetworkingModule.h\""
-         "#include <react/io/NetworkingModule.h>\n#include <react/utils/Base64.h>"
-         rngtk_nm_linux "${rngtk_nm_linux}")
-  if(NOT rngtk_nm_linux MATCHES "base64Encode\\(responseData\\)" OR
-     NOT rngtk_nm_linux MATCHES "& responseType,\n" OR
-     NOT rngtk_nm_linux MATCHES "react/utils/Base64.h")
-    message(FATAL_ERROR "NetworkingModule.cpp changed upstream: the base64 response patch no longer applies")
-  endif()
-  file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rngtk/NetworkingModule.cpp
-       CONTENT "${rngtk_nm_linux}" @ONLY)
-  get_target_property(rngtk_io_src react_cxx_platform_react_io SOURCES)
-  list(REMOVE_ITEM rngtk_io_src ${RNGTK_NETWORKING_MODULE_SRC})
-  list(APPEND rngtk_io_src ${CMAKE_CURRENT_BINARY_DIR}/rngtk/NetworkingModule.cpp)
-  set_property(TARGET react_cxx_platform_react_io PROPERTY SOURCES ${rngtk_io_src})
-  # Base64.h is header-only; react_utils brings its include path.
-  target_link_libraries(react_cxx_platform_react_io react_utils)
-endif()
-
 # ReactCommon's cxx ImageManager is a stub; ours (linux/imagemanager) loads
 # through GtkImageLoader and is built into rn-gtk-host instead.
 get_target_property(rngtk_imagemanager_src react_renderer_imagemanager SOURCES)
@@ -385,6 +348,8 @@ add_library(rngtk_host_objs OBJECT
   src/GtkViewProps.cc
   src/PlatformConstantsModule.cc
   src/PlatformModules.cc
+  src/BlobStore.cc
+  src/LinuxNetworking.cc
   src/RNGtkHost.cc
   src/SoupNetworking.cc)
 target_include_directories(rngtk_host_objs PUBLIC src components include)
@@ -721,9 +686,20 @@ endif()
 add_test(NAME gallery-images-self-test
          COMMAND rn-gtk-host --bundle ${RNGTK_HELLO_BUNDLE}
                  --module GalleryImages --width 940 --height 680 --self-test)
+add_test(NAME gallery-networking-self-test
+         COMMAND rn-gtk-host --bundle ${RNGTK_HELLO_BUNDLE}
+                 --module GalleryNetworking --width 940 --height 680 --self-test)
 
 # libsoup clients against a running Metro (scripts/test-dev-loop.sh).
-add_executable(rngtk-net-check tests/net_check.cc src/SoupNetworking.cc)
+add_executable(rngtk-net-check tests/net_check.cc src/SoupNetworking.cc src/BlobStore.cc)
 target_compile_options(rngtk-net-check PRIVATE -Wall -Werror -fexceptions -frtti)
 target_link_libraries(rngtk-net-check PRIVATE
   PkgConfig::SOUP folly_runtime glog react_cxx_platform_react_http)
+
+# SoupNetworking against a server of its own: cookies, redirects, bodies,
+# data:/blob:/file: URLs.
+add_executable(rngtk-net-test tests/net_test.cc src/SoupNetworking.cc src/BlobStore.cc)
+target_compile_options(rngtk-net-test PRIVATE -Wall -Werror -fexceptions -frtti)
+target_link_libraries(rngtk-net-test PRIVATE
+  PkgConfig::SOUP folly_runtime glog react_cxx_platform_react_http)
+add_test(NAME soup-networking-test COMMAND rngtk-net-test)

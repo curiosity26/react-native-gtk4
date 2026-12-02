@@ -1055,8 +1055,8 @@ void add_images_steps() {
   app.steps.push_back(Step{
       "404 image fires onError", [] {},
       [] { return has_text(app.root, "error HTTP 404"); }});
-  // fetch asks for responseType 'base64' (no Blob module): the body must
-  // arrive base64-encoded, binary bytes intact.
+  // fetch reads bodies as Blobs (BlobModule); GalleryNetworking checks the
+  // rest of fetch and XMLHttpRequest.
   app.steps.push_back(Step{
       "fetch: json(), text() and arrayBuffer() read the body", [] {},
       [] {
@@ -1077,6 +1077,153 @@ void add_images_steps() {
         g_object_unref(tex);
         return red;
       }});
+}
+
+// ---------------------------------------------------------------------------
+// GalleryNetworking checks
+
+bool is_networking() { return opts.module == "GalleryNetworking"; }
+
+// What GalleryNetworking.js's checks ask for (the same names as its
+// checks, in order).
+const char *const kNetworkChecks[] = {
+    "headers",        "utf8 text",     "utf8 json",      "charset",
+    "split utf8",     "redirect url",  "cookies",        "credentials omit",
+    "app cookie header", "clear cookies", "blob body",   "string body",
+    "arraybuffer body", "form data",   "blob response",  "arraybuffer xhr",
+    "object url",     "data url",      "file reader",    "status",
+    "abort",          "timeout",       "network error",
+};
+
+void set_text_response(SoupServerMessage *msg, int status, const char *type,
+                       const std::string &body) {
+  soup_server_message_set_status(msg, status, nullptr);
+  soup_server_message_set_response(msg, type, SOUP_MEMORY_COPY, body.data(),
+                                   body.size());
+}
+
+// The routes GalleryNetworking.js fetches.
+std::string start_network_server() {
+  static SoupServer *server = soup_server_new(nullptr, nullptr);
+  soup_server_add_handler(
+      server, nullptr,
+      [](SoupServer *, SoupServerMessage *msg, const char *path, GHashTable *,
+         gpointer) {
+        SoupMessageHeaders *in = soup_server_message_get_request_headers(msg);
+        SoupMessageHeaders *out = soup_server_message_get_response_headers(msg);
+        std::string p = path;
+        if (p == "/headers") {
+          soup_message_headers_append(out, "X-Multi", "1");
+          soup_message_headers_append(out, "X-Multi", "2");
+          set_text_response(msg, 200, "text/plain", "headers");
+        } else if (p == "/utf8") {
+          set_text_response(msg, 200, "text/plain; charset=utf-8",
+                            "h\xC3\xA9llo w\xC3\xB6rld \xE2\x9C\x93 \xF0\x9F\x98\x80");
+        } else if (p == "/utf8.json") {
+          set_text_response(msg, 200, "application/json",
+                            "{\"word\":\"h\xC3\xA9llo \xE2\x9C\x93\"}");
+        } else if (p == "/latin1") {
+          set_text_response(msg, 200, "text/plain; charset=ISO-8859-1", "caf\xE9");
+        } else if (p == "/big") {
+          static const std::string big = [] {
+            std::string s;
+            for (int i = 0; i < 60000; i++) s += "\xE2\x82\xAC";      // €
+            for (int i = 0; i < 20000; i++) s += "\xF0\x9F\x98\x80";  // 😀
+            return s + "end";
+          }();
+          set_text_response(msg, 200, "text/plain; charset=utf-8", big);
+        } else if (p == "/redirect") {
+          soup_message_headers_append(out, "Location", "/final");
+          set_text_response(msg, 302, "text/plain", "moved");
+        } else if (p == "/final") {
+          set_text_response(msg, 200, "text/plain", "final");
+        } else if (p == "/set-cookie") {
+          soup_message_headers_append(out, "Set-Cookie",
+                                      "rn_persist=1; Max-Age=3600; Path=/");
+          soup_message_headers_append(out, "Set-Cookie", "rn_session=2; Path=/");
+          set_text_response(msg, 200, "text/plain", "set");
+        } else if (p == "/echo-cookie") {
+          const char *cookie = soup_message_headers_get_one(in, "Cookie");
+          set_text_response(msg, 200, "text/plain", cookie ? cookie : "");
+        } else if (p == "/echo") {
+          // method|Content-Type|body
+          SoupMessageBody *body = soup_server_message_get_request_body(msg);
+          GBytes *bytes = soup_message_body_flatten(body);
+          gsize len = 0;
+          auto *data = static_cast<const char *>(g_bytes_get_data(bytes, &len));
+          const char *type = soup_message_headers_get_one(in, "Content-Type");
+          std::string echo = std::string(soup_server_message_get_method(msg)) + "|" +
+                             (type ? type : "") + "|" + std::string(data ? data : "", len);
+          g_bytes_unref(bytes);
+          set_text_response(msg, 200, "text/plain; charset=utf-8", echo);
+        } else if (p == "/slow") {
+          // Answers after 3 s (abort and timeout checks give up before).
+          soup_server_message_pause(msg);
+          g_object_set_data(G_OBJECT(msg), "rngtk-live", GINT_TO_POINTER(1));
+          g_signal_connect(msg, "finished", G_CALLBACK(+[](SoupServerMessage *m) {
+                             g_object_set_data(G_OBJECT(m), "rngtk-live", nullptr);
+                           }),
+                           nullptr);
+          g_timeout_add(3000, [](gpointer data) -> gboolean {
+            auto *m = static_cast<SoupServerMessage *>(data);
+            if (g_object_get_data(G_OBJECT(m), "rngtk-live")) {
+              set_text_response(m, 200, "text/plain", "slow");
+              soup_server_message_unpause(m);
+            }
+            g_object_unref(m);
+            return G_SOURCE_REMOVE;
+          }, g_object_ref(msg));
+        } else if (p == "/green.png") {
+          static GBytes *png = [] {
+            GdkPixbuf *pb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 40, 30);
+            gdk_pixbuf_fill(pb, 0x00C800FF);
+            gchar *buf = nullptr;
+            gsize len = 0;
+            gdk_pixbuf_save_to_buffer(pb, &buf, &len, "png", nullptr, nullptr);
+            g_object_unref(pb);
+            return g_bytes_new_take(buf, len);
+          }();
+          soup_server_message_set_status(msg, 200, nullptr);
+          soup_server_message_set_response(
+              msg, "image/png", SOUP_MEMORY_COPY,
+              static_cast<const char *>(g_bytes_get_data(png, nullptr)),
+              g_bytes_get_size(png));
+        } else {
+          set_text_response(msg, 404, "text/plain", "nope");
+        }
+      },
+      nullptr, nullptr);
+  GError *error = nullptr;
+  if (!soup_server_listen_local(server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error)) {
+    fprintf(stderr, "network server: %s\n", error->message);
+    g_clear_error(&error);
+    return "";
+  }
+  GSList *uris = soup_server_get_uris(server);
+  gchar *uri = g_uri_to_string(static_cast<GUri *>(uris->data));
+  std::string base = uri;
+  g_free(uri);
+  g_slist_free_full(uris, reinterpret_cast<GDestroyNotify>(g_uri_unref));
+  // Without the trailing slash: the page appends paths.
+  if (!base.empty() && base.back() == '/') base.pop_back();
+  return base;
+}
+
+void add_networking_steps() {
+  for (const char *name : kNetworkChecks) {
+    std::string check = name;
+    app.steps.push_back(Step{
+        "fetch/XHR: " + check, [] {},
+        [check, reported = std::make_shared<bool>(false)] {
+          if (!*reported && has_text(app.root, check + ": FAIL")) {
+            // The page says why; the step then times out.
+            *reported = true;
+            fprintf(stderr, "network check '%s' failed (its FAIL line is on the page)\n",
+                    check.c_str());
+          }
+          return has_text(app.root, check + ": ok");
+        }});
+  }
 }
 
 
@@ -5476,6 +5623,9 @@ void next_check(Phase done) {
   } else if (done == Phase::Initial && is_images() && app.steps.empty()) {
     add_images_steps();
     enter(Phase::Steps);
+  } else if (done == Phase::Initial && is_networking() && app.steps.empty()) {
+    add_networking_steps();
+    enter(Phase::Steps);
   } else if (done < Phase::ExpectText && !opts.expect_text.empty()) {
     app.instances_before = app.host->instanceCount();
     enter(Phase::ExpectText);
@@ -5505,7 +5655,8 @@ void check_app(bool first) {
                is_dialogs() || is_menus() || is_windows() || is_titlebar() ||
                is_dragdrop() ||
                is_notifications() || is_native_module() || is_navigation() || is_gestures() ||
-               is_host_sdk() || is_worklets() || is_reanimated() || is_reanimated_layout()) {
+               is_host_sdk() || is_worklets() || is_reanimated() || is_reanimated_layout() ||
+               is_networking()) {
       check(app.host->jsErrorCount() == 0, "no JS errors");
     } else {
       verify_hello_world(tex);
@@ -5755,6 +5906,7 @@ void activate(GtkApplication *gtk_app, gpointer) {
   }
   // GalleryImages' self-test serves its http images itself.
   if (opts.self_test && is_images()) props["imageServer"] = start_image_server();
+  if (opts.self_test && is_networking()) props["server"] = start_network_server();
   // GalleryDialogs' file dialogs open in a folder of the self-test's own.
   if (opts.self_test && is_dialogs()) props["folder"] = make_dialogs_folder();
   if (opts.self_test && is_dragdrop()) props["image"] = make_dnd_folder();
@@ -5848,7 +6000,8 @@ int main(int argc, char **argv) {
   FLAGS_logtostderr = true;
   FLAGS_minloglevel = opts.verbose ? 0 : 1;  // info, or warnings and up
   rngtk::setUpFeatureFlags();
-  if (opts.self_test && is_platform()) set_up_platform_xdg();
+  // GalleryNetworking: its cookies go to a scratch data folder.
+  if (opts.self_test && (is_platform() || is_networking())) set_up_platform_xdg();
   // GalleryDialogs answers GTK's own file chooser; the desktop's (the
   // FileChooser portal, another process) can't be driven from here.
   // (GDK_DEBUG=portals shows the portal's, to watch with --step-delay.)

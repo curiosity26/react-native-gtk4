@@ -113,9 +113,8 @@ export default function GalleryImages({imageServer}) {
   );
 }
 
-// fetch reads bodies as an ArrayBuffer (responseType 'base64' natively)
-// when there is no Blob module, so these fail if the host sends the body
-// as-is instead of base64.
+// fetch reads bodies as Blobs; arrayBuffer() must keep binary bytes intact.
+// (GalleryNetworking checks the rest of fetch.)
 function useFetchChecks(server) {
   const [results, setResults] = useState({});
   useEffect(() => {
