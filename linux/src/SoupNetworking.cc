@@ -155,7 +155,9 @@ struct Request : std::enable_shared_from_this<Request> {
     // A cancelled request reports nothing: its owner has moved on.
     if (cancelled) return;
     if (callbacks.onResponseComplete) {
-      callbacks.onResponseComplete(timedOut ? "" : error, timedOut);
+      // XMLHttpRequest only looks at the timeout flag when there is an
+      // error message ("timeout", OkHttp's on Android).
+      callbacks.onResponseComplete(timedOut ? "timeout" : error, timedOut);
     }
   }
 

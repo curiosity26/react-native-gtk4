@@ -243,6 +243,14 @@ http::Headers headerPairs(Runtime &rt, const jsi::Value &value) {
   return headers;
 }
 
+// A Blob appended to FormData: FormData.getParts spreads the Blob's own
+// properties into the part, so its BlobData is `_data` (`data` is a getter
+// on Blob's prototype); `data` too, for a plain object.
+std::optional<BlobRef> blobPart(Runtime &rt, const jsi::Object &part) {
+  if (auto ref = blobRef(rt, part.getProperty(rt, "_data"))) return ref;
+  return blobRef(rt, part.getProperty(rt, "data"));
+}
+
 bool hasHeader(const http::Headers &headers, const char *name) {
   for (const auto &[k, v] : headers) {
     if (g_ascii_strcasecmp(k.c_str(), name) == 0) return true;
@@ -563,7 +571,7 @@ class NetworkingModule : public NativeNetworkingAndroidCxxSpec<NetworkingModule>
           field.string = std::move(*s);
         } else if (auto uri = stringProp(rt, part, "uri")) {
           field.uri = std::move(*uri);
-        } else if (auto ref = blobRef(rt, part.getProperty(rt, "data"))) {
+        } else if (auto ref = blobPart(rt, part)) {
           // A Blob appended to FormData (its own properties spread in).
           auto bytes = blobBytes(*ref);
           if (!bytes) return "A FormData Blob was released or is invalid";
