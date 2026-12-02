@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.87.9 (2026-12-02)
+
+- fix(text): measure room for Pango's trailing letter spacing (release/0.87) (#151)
+
 ## 0.87.8 (2026-12-01)
 
 - Silence clang 20+ memcpy warnings in the Hermes build (#120)
