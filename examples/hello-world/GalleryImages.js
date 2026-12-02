@@ -1,8 +1,9 @@
 // Image: bundled assets, http, data URIs, every resizeMode, tint, rounded
 // corners, load events and errors. rn-gtk-host --module GalleryImages
 // --self-test serves the http images itself and passes their base URL as
-// the `imageServer` initial prop.
-import React, {useState} from 'react';
+// the `imageServer` initial prop. The same server answers the fetch checks:
+// response bodies read with json(), text() and arrayBuffer().
+import React, {useEffect, useState} from 'react';
 import {Image, ImageBackground, StyleSheet, Text, View} from 'react-native';
 
 const halves = require('./assets/halves.png'); // 100x50: 25px red, then blue
@@ -29,6 +30,7 @@ export default function GalleryImages({imageServer}) {
   const [error, setError] = useState('');
   const [events, setEvents] = useState([]);
   const server = imageServer ?? 'http://127.0.0.1:1';
+  const fetched = useFetchChecks(server);
   const modes = ['stretch', 'contain', 'cover', 'center', 'repeat'];
   return (
     <View style={styles.root}>
@@ -104,8 +106,41 @@ export default function GalleryImages({imageServer}) {
         asset loaded {loaded || '-'} · http loaded {httpLoaded || '-'} · events{' '}
         {events.join(',') || '-'} · error {error || '-'}
       </Text>
+      <Text nativeID="fetch-status" style={styles.status}>
+        {fetched}
+      </Text>
     </View>
   );
+}
+
+// fetch reads bodies as Blobs; arrayBuffer() must keep binary bytes intact.
+// (GalleryNetworking checks the rest of fetch.)
+function useFetchChecks(server) {
+  const [results, setResults] = useState({});
+  useEffect(() => {
+    const check = (name, read) =>
+      read()
+        .then(value => setResults(r => ({...r, [name]: value})))
+        .catch(e => setResults(r => ({...r, [name]: `error ${e.message}`})));
+    check('json', () =>
+      fetch(`${server}/data.json`)
+        .then(r => r.json())
+        .then(d => `${d.greeting}/${d.n}`),
+    );
+    check('text', () => fetch(`${server}/hello.txt`).then(r => r.text()));
+    check('bytes', () =>
+      fetch(`${server}/green.png`)
+        .then(r => r.arrayBuffer())
+        .then(buf =>
+          Array.from(new Uint8Array(buf).slice(0, 8), b =>
+            b.toString(16).padStart(2, '0'),
+          ).join(''),
+        ),
+    );
+  }, [server]);
+  return ['json', 'text', 'bytes']
+    .map(name => `fetch ${name} ${results[name] ?? '-'}`)
+    .join(' · ');
 }
 
 const styles = StyleSheet.create({
