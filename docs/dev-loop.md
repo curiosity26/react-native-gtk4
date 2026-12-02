@@ -92,6 +92,27 @@ is in [architecture.md](architecture.md).
   (upstream T159303412). `linux/CMakeLists.txt` compiles a copy that asks for
   `platform=linux`, for both the bundle URL and HMR setup. The configure step
   fails loudly if upstream changes that line.
+- `linux/src/LinuxNetworking.cc` replaces ReactCxxPlatform's
+  `NetworkingModule` (the `Networking` TurboModule behind
+  `XMLHttpRequest` and `fetch`) and adds `BlobModule` and
+  `FileReaderModule`. Upstream's module (React Native 0.83 to 0.88) ignores
+  `withCredentials`, only logs `clearCookies`, reports the request URL
+  instead of the one after redirects, sends response headers as
+  `[name, value]` pairs (so `Response.headers` came out empty), rejects
+  Blob bodies, ignores the response charset and, before 0.87, responseType
+  `base64`. Ours does all of these as Android and iOS do, decodes text by
+  the response's charset, and holds back a UTF-8 character split between
+  two 64 KiB reads instead of passing on half of it. With a Blob module,
+  whatwg-fetch reads bodies as Blobs, so `text()` and `json()` decode
+  UTF-8. Blob bytes live in `BlobStore` and are freed when JS collects the
+  Blob.
+- Cookies: one libsoup cookie jar for all requests, kept in
+  `$XDG_DATA_HOME/<app id>/cookies.sqlite` (cookies with an expiry date
+  persist across runs; session cookies don't). `withCredentials = false`
+  (fetch `credentials: 'omit'`) neither sends nor stores cookies. A
+  `Cookie` header the app sets is sent along with the jar's.
+- `fetch` and `XMLHttpRequest` also load `data:`, `blob:`
+  (`URL.createObjectURL`) and `file:` URLs, GET only.
 - JS runs on its own thread (`JsMessageQueueThread`). ReactHost reloads on
   a thread of its own, which joins the old JS thread and starts a new one.
   `GtkMountingManager` queues every transaction (they arrive on the JS or
@@ -138,10 +159,13 @@ App.js is restored when the script exits.
 - **No Toggle Fast Refresh** in the dev menu yet.
 - **LogBox shares the main window.** It doesn't open a separate window, and
   it's sized to the surface.
-- **Networking.** `fetch` with a `Blob` body isn't supported (there is no
-  Blob module yet). WebSocket `ping()` turns on libsoup keepalive pings,
-  since libsoup can't send a single ping. Binary WebSocket messages arrive
-  as strings.
+- **Networking.** As on Android and iOS, there are no streaming response
+  bodies (`Response.body`), `redirect: 'manual'` or `'error'`, or `cache`
+  modes, and `Set-Cookie` headers are visible to JS. Creating a `Blob`
+  from an `ArrayBuffer` throws, as in React Native everywhere. WebSocket
+  `ping()` turns on libsoup keepalive pings, since libsoup can't send a
+  single ping. Binary WebSocket messages arrive as strings, and sending a
+  Blob over a WebSocket isn't supported.
 - **Keyboard shortcuts aren't tested automatically.** AT-SPI couldn't
   synthesize key events on the test VM. The script calls the same reload
   that Ctrl+R calls; Ctrl+R, Ctrl+D, Ctrl+M, the dev menu's Reload, the ☰
