@@ -32,7 +32,7 @@
     "react-native-screens": "4.29.0",
     "react-native-svg": "15.15.5",
     "react-native-webview": "14.0.1",
-    "react-native-worklets": "0.13.1"
+    "react-native-worklets": "0.13.2"
   },
   "devDependencies": {
     "@react-native-community/cli": "20.2.0",
