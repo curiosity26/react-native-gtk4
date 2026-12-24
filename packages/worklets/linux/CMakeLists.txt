@@ -33,10 +33,22 @@ execute_process(
   OUTPUT_VARIABLE _rngtk_worklets_info COMMAND_ERROR_IS_FATAL ANY)
 list(GET _rngtk_worklets_info 0 RNGTK_WORKLETS_VERSION)
 list(GET _rngtk_worklets_info 1 RNGTK_WORKLETS_FLAGS)
+# 0.13.3 changed UIScheduler: triggerUI takes a requestTrigger callback and
+# a drain guard (canInvokeSync/invokeSync) keeps jobs in FIFO order.
+# WorkletsModule.cc builds against either API. (Numeric part only, so a
+# prerelease such as 0.14.0-rc.1 compares as 0.14.0.)
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" _rngtk_worklets_semver "${RNGTK_WORKLETS_VERSION}")
+if(_rngtk_worklets_semver VERSION_GREATER_EQUAL 0.13.3)
+  set(RNGTK_WORKLETS_UI_DRAIN_GUARD 1)
+else()
+  set(RNGTK_WORKLETS_UI_DRAIN_GUARD 0)
+endif()
 
 file(GLOB_RECURSE RNGTK_WORKLETS_SOURCES CONFIGURE_DEPENDS
      "${RNGTK_WORKLETS_DIR}/Common/cpp/worklets/*.cpp")
 add_library(rngtk_worklets STATIC ${RNGTK_WORKLETS_SOURCES} src/WorkletsModule.cc src/PlatformLogger.cc)
+set_source_files_properties(src/WorkletsModule.cc PROPERTIES
+  COMPILE_DEFINITIONS "RNGTK_WORKLETS_UI_DRAIN_GUARD=${RNGTK_WORKLETS_UI_DRAIN_GUARD}")
 set_source_files_properties(${RNGTK_WORKLETS_SOURCES} PROPERTIES
   COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/compat/rngtk_worklets_compat.h")
 # Other ports (Reanimated) build against worklets' headers too.
