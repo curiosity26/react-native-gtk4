@@ -115,12 +115,16 @@ jobs:
           cmd=$(ctest -R '^gallery-networking-self-test$' -N -V | sed -n 's/^.*Test command: //p')
           echo "command: $cmd"
           for i in $(seq 1 40); do
-            gdb -q -batch -ex 'set pagination off' -ex 'set print thread-events off' \
-              -ex run -ex 'info threads' -ex 'thread apply all bt 40' --args $cmd > /tmp/run.txt 2>&1
+            # ctest prints the command with each argument in quotes.
+            eval "gdb -q -batch -ex 'set pagination off' -ex 'set print thread-events off' \
+              -ex run -ex 'info threads' -ex 'thread apply all bt 40' --args $cmd" > /tmp/run.txt 2>&1
             if grep -q 'SIGABRT' /tmp/run.txt; then
               echo "=== aborted on run $i"
               grep -vE 'TurboModule|DRI3|MESA|libEGL' /tmp/run.txt
               exit 1
+            fi
+            if ! grep -q 'exited normally' /tmp/run.txt; then
+              echo "=== run $i did not pass"; tail -40 /tmp/run.txt; exit 1
             fi
             echo "run $i ok"
           done
