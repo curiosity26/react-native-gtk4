@@ -575,7 +575,10 @@ class SoupWebSocketClient : public IWebSocketClient {
       impl_->onMessage = nullptr;
       impl_->onConnect = nullptr;
     }
-    NetworkThread::get().post([impl = impl_] { impl->shutdown("destroyed"); });
+    // Hand our reference over: if this one outlived the post, ~Impl (and
+    // its g_object_unref of the connection) would run on this thread.
+    NetworkThread::get().post(
+        [impl = std::move(impl_)] { impl->shutdown("destroyed"); });
   }
 
   void setOnClosedCallback(OnClosedCallback &&callback) noexcept override {
@@ -771,10 +774,16 @@ std::unique_ptr<http::IRequestToken> sendHttpRequest(
   request->callbacks = std::move(callbacks);
   request->onResponseURL = std::move(onResponseURL);
   std::weak_ptr<Request> weak = request;
-  NetworkThread::get().post([request, options = std::move(options)] {
-    startRequest(request, options);
-  });
-  return std::make_unique<SoupRequestToken>(weak);
+  // The posted job holds the only strong reference. A Request must die on
+  // the network thread: ~Request unrefs the response stream, which closes
+  // it, and libsoup finishes the message (asserting it is on the context
+  // that queued it) right there. Kept here too, a request that finished
+  // before this function returned would die on the caller's thread.
+  NetworkThread::get().post(
+      [request = std::move(request), options = std::move(options)] {
+        startRequest(request, options);
+      });
+  return std::make_unique<SoupRequestToken>(std::move(weak));
 }
 
 void setCookieStore(const std::string &path) {
