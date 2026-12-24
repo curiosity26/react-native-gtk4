@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.87.11 (2026-12-24)
+
+- deps(release/0.87): Bump the release-0-87-patches group across 2 directories with 23 updates (#156)
+- deps(release/0.87): Bump the release-0-87-patches group across 2 directories with 64 updates (#167)
+- fix(networking): finish libsoup messages on the network thread (#194)
+- deps(release/0.87): fix npm audit security advisories in dev lockfiles (#187)
+
 ## 0.87.10 (2026-12-02)
 
 - [0.87] fix(network): complete fetch/XHR on Linux (from #160) (#165)

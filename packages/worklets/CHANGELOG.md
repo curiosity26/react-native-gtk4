@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.87.3 (2026-12-24)
+
+- fix(worklets): build against react-native-worklets 0.13.3's UIScheduler (#196)
+
 ## 0.87.2 (2026-10-13)
 
 - New README in the style of react-native-windows/macos, plan moved to docs/roadmap.md, npm keywords (#83)
