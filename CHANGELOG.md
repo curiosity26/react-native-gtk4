@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.83.10 (2026-12-24)
+
+- deps(release/0.83): Bump the release-0-83-patches group across 2 directories with 22 updates (#153)
+- deps(release/0.83): Bump the release-0-83-patches group across 2 directories with 70 updates (#170)
+- fix(networking): finish libsoup messages on the network thread (#190)
+- deps(release/0.83): fix npm audit security advisories in dev lockfiles (#183)
+
 ## 0.83.9 (2026-12-02)
 
 - fix(network): complete fetch/XHR on Linux: cookies, Blob, response URL, headers, text decoding (#160)
