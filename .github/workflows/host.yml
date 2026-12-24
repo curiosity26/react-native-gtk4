@@ -100,11 +100,32 @@ jobs:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      - name: Self-tests on Wayland (mutter)
-        run: scripts/run-headless.sh wayland -- ctest --test-dir build/linux --output-on-failure
-      - name: Self-tests on X11 (${{ matrix.x11 == 'x11' && 'Xvfb' || 'Xwayland' }})
+      # DIAGNOSTIC ONLY (do not merge): run gallery-networking-self-test
+      # repeatedly on X11 under gdb and print every thread's stack when
+      # libsoup's message_completed assertion aborts it.
+      - name: Networking self-test under gdb on X11
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/run-headless.sh ${{ matrix.x11 }} -- ctest --test-dir build/linux --output-on-failure
+        env:
+          X11_MODE: ${{ matrix.x11 }}
+        run: |
+          sudo apt-get install -y gdb >/dev/null
+          cat > /tmp/diag.sh <<'SH'
+          set -u
+          cd build/linux
+          cmd=$(ctest -R '^gallery-networking-self-test$' -N -V | sed -n 's/^.*Test command: //p')
+          echo "command: $cmd"
+          for i in $(seq 1 40); do
+            gdb -q -batch -ex 'set pagination off' -ex 'set print thread-events off' \
+              -ex run -ex 'info threads' -ex 'thread apply all bt 40' --args $cmd > /tmp/run.txt 2>&1
+            if grep -q 'SIGABRT' /tmp/run.txt; then
+              echo "=== aborted on run $i"
+              grep -vE 'TurboModule|DRI3|MESA|libEGL' /tmp/run.txt
+              exit 1
+            fi
+            echo "run $i ok"
+          done
+          SH
+          scripts/run-headless.sh "$X11_MODE" -- bash /tmp/diag.sh
 
   # The check the rulesets require (.github/rulesets): passes when the
   # self-tests passed on every Ubuntu above.
