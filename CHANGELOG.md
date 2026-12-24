@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.84.9 (2026-12-24)
+
+- deps(release/0.84): Bump the release-0-84-patches group across 2 directories with 22 updates (#157)
+- deps(release/0.84): Bump the release-0-84-patches group across 2 directories with 59 updates (#169)
+- fix(networking): finish libsoup messages on the network thread (#191)
+- deps(release/0.84): fix npm audit security advisories in dev lockfiles (#184)
+
 ## 0.84.8 (2026-12-02)
 
 - [0.84] Merge release/0.83: complete fetch/XHR (#160) (#161)
