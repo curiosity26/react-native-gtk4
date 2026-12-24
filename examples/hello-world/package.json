@@ -38,5 +38,9 @@
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "fast-xml-parser": "^5.12.1"
   }
 }
