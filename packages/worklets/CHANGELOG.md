@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.88.1 (2026-12-24)
+
+- fix(worklets): build against react-native-worklets 0.13.3's UIScheduler (#189)
+
 ## 0.88.0 (2026-11-12)
 
 The React Native 0.88 line: unchanged from the 0.87 line, for React Native 0.88.

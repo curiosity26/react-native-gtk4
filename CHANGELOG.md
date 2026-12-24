@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.88.3 (2026-12-24)
+
+- Build(deps): Bump the npm_and_yarn group across 2 directories with 4 updates (#158)
+- fix(networking): finish libsoup messages on the network thread (#188)
+
 ## 0.88.2 (2026-12-02)
 
 - fix(network): complete fetch/XHR on Linux (from #160) (#164)
