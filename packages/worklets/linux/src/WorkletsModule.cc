@@ -35,10 +35,26 @@ namespace {
 
 rngtk::Host *host = nullptr;
 
-// The UI thread is GTK's main thread.
+// The UI thread is GTK's main thread. Mirrors the library's
+// IOSUIScheduler, posting drains with Host::runOnMainThread instead of
+// dispatch_async.
 class GtkUIScheduler final : public worklets::UIScheduler,
                              public std::enable_shared_from_this<GtkUIScheduler> {
  public:
+#if RNGTK_WORKLETS_UI_DRAIN_GUARD
+  // 0.13.3+: a job from the UI thread runs inline only when no drain is
+  // active and no older job is queued, so jobs keep their order.
+  void scheduleOnUI(std::function<void()> job) override {
+    if (canInvokeSync()) {
+      invokeSync(job, [this] { requestTrigger(); });
+      return;
+    }
+    UIScheduler::scheduleOnUI(std::move(job));
+    // The active drain picks it up.
+    if (isOnUIThread() && drainingUI_) return;
+    requestTrigger();
+  }
+#else
   void scheduleOnUI(std::function<void()> job) override {
     if (isOnUIThread()) {
       job();
@@ -51,9 +67,23 @@ class GtkUIScheduler final : public worklets::UIScheduler,
       });
     }
   }
+#endif
 
  protected:
   bool queryIsOnUIThread() const override { return host->isMainThread(); }
+
+#if RNGTK_WORKLETS_UI_DRAIN_GUARD
+ private:
+  void requestTrigger() {
+    if (!scheduledOnUI_.exchange(true)) {
+      host->runOnMainThread([weak = weak_from_this()] {
+        if (auto self = weak.lock()) {
+          self->triggerUI([self] { self->requestTrigger(); });
+        }
+      });
+    }
+  }
+#endif
 };
 
 std::shared_ptr<worklets::RuntimeBindings> runtimeBindings() {
