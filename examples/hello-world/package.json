@@ -20,7 +20,7 @@
     "@react-native-vector-icons/fontawesome6": "13.1.5",
     "@react-native-vector-icons/ionicons": "13.1.5",
     "@react-navigation/bottom-tabs": "7.20.0",
-    "@react-navigation/native": "7.5.4",
+    "@react-navigation/native": "7.5.5",
     "@react-navigation/native-stack": "7.20.0",
     "react": "19.2.0",
     "react-native": "0.83.10",
@@ -41,6 +41,6 @@
   },
   "overrides": {
     "css-select": "^7.0.0",
-    "fast-xml-parser": "^5.12.1"
+    "fast-xml-parser": "^5.12.2"
   }
 }
